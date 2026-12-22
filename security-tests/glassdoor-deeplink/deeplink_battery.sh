@@ -12,7 +12,18 @@ adb shell getprop ro.build.version.sdk > "$OUT/device_sdk.txt"
 adb shell getprop ro.product.model >> "$OUT/device_sdk.txt"
 
 echo "== install =="
-adb install -r "$APK" > "$OUT/install.txt" 2>&1 || { echo "INSTALL FAILED"; cat "$OUT/install.txt"; exit 1; }
+APK_DIR=$(dirname "$APK")
+# split-APK build (from XAPK): install base + available config splits together
+SPLITS=""
+for s in "$APK_DIR"/config.en.apk "$APK_DIR"/config.mdpi.apk; do
+  [ -s "$s" ] && SPLITS="$SPLITS $s"
+done
+if [ -n "$SPLITS" ]; then
+  adb install-multiple -r "$APK" $SPLITS > "$OUT/install.txt" 2>&1 || { echo "INSTALL FAILED"; cat "$OUT/install.txt"; exit 1; }
+else
+  adb install -r "$APK" > "$OUT/install.txt" 2>&1 || { echo "INSTALL FAILED"; cat "$OUT/install.txt"; exit 1; }
+fi
+cat "$OUT/install.txt"
 adb shell dumpsys package "$PKG" > "$OUT/dumpsys_package.txt" 2>&1
 echo "== registered intent filters (installed build) =="
 grep -B3 -A12 "filter" "$OUT/dumpsys_package.txt" | head -120 > "$OUT/intent_filters.txt"

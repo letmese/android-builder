@@ -18,6 +18,12 @@ if [ -n "${POC_APK_URL:-}" ] && [ -n "${POC_APK_TOKEN:-}" ]; then
   elif unzip -l "$DEST.part" 2>/dev/null | grep -q "AndroidManifest.xml"; then
     mv "$DEST.part" "$DEST"
     echo "OK: $DEST ($sz bytes)"
+    # pull the config splits (XAPK build — base alone fails INSTALL_FAILED_MISSING_SPLIT)
+    base_url="${POC_APK_URL%/*}"
+    for split in config.en.apk config.mdpi.apk config.arm64_v8a.apk; do
+      curl -sL --max-time 120 -H "Authorization: token ${POC_APK_TOKEN}" -o "$OUT_DIR/$split" "$base_url/$split" || true
+      [ -s "$OUT_DIR/$split" ] && echo "OK split: $split ($(stat -c%s "$OUT_DIR/$split") bytes)" || rm -f "$OUT_DIR/$split"
+    done
     exit 0
   else
     echo "  not a valid APK (no AndroidManifest.xml)"
