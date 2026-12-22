@@ -24,7 +24,7 @@ jobs:
 
       - name: Fetch Glassdoor APK (runtime; not committed)
         env:
-          POC_APK_URL: https://raw.githubusercontent.com/letmese/glassdoor-poc-assets/main/apk/com.glassdoor.app.round10.apk
+          POC_APK_URL: https://raw.githubusercontent.com/letmese/glassdoor-poc-assets/main/apk/com.glassdoor.app.round11.apk
           POC_APK_TOKEN: ${{ secrets.GH_PAT }}
         run: |
           bash security-tests/glassdoor-deeplink/fetch_apk.sh "$OUT_DIR"
