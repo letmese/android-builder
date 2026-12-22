@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Glassdoor deep-link battery — runs INSIDE the emulator-runner action (adb available).
+# APK expected at $APK (env, set by workflow) — installed first.
+set -uo pipefail
+PKG=com.glassdoor.app
+OUT=deeplink-results
+mkdir -p "$OUT"
+
+echo "== device =="
+adb wait-for-device
+adb shell getprop ro.build.version.sdk > "$OUT/device_sdk.txt"
+adb shell getprop ro.product.model >> "$OUT/device_sdk.txt"
+
+echo "== install =="
+adb install -r "$APK" > "$OUT/install.txt" 2>&1 || { echo "INSTALL FAILED"; cat "$OUT/install.txt"; exit 1; }
+adb shell dumpsys package "$PKG" > "$OUT/dumpsys_package.txt" 2>&1
+echo "== registered intent filters (installed build) =="
+grep -B3 -A12 "filter" "$OUT/dumpsys_package.txt" | head -120 > "$OUT/intent_filters.txt"
+
+echo "== logcat start =="
+adb logcat -c
+( adb logcat -v time > "$OUT/logcat_full.txt" 2>&1 ) &
+LOGPID=$!
+
+echo "== launch (logged out) =="
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1 || true
+sleep 30
+adb exec-out screencap -p > "$OUT/00_launch.png"
+adb shell "dumpsys activity activities | grep -A4 'topResumedActivity\|ResumedActivity'" > "$OUT/00_top_activity.txt" 2>&1 || true
+
+# Deep-link battery. Each: fresh logcat window, am start -W, settle, screenshot + top activity.
+LINKS=(
+  "glassdoor://code?code=BCFAKE0001"
+  "glassdoor://Auth/Login/Oauth2/Code/Indeed?code=BCFAKE0001&state=bcstate0001"
+  "glassdoor://auth/login/oauth2/code/indeed?code=BCFAKE0002&state=bcstate0002"
+  "glassdoor://AUTH/LOGIN/OAUTH2/CODE/INDEED?code=BCFAKE0003"
+  "indeed://Auth/Login/Oauth2/Code/Indeed?code=BCFAKE0004&state=bcstate0004"
+  "glassdoor://signout/completed"
+  "https://glassdoor.onelink.me/BCFAKE0005"
+)
+i=1
+for link in "${LINKS[@]}"; do
+  i=$((i+1))
+  echo "== link $i: $link =="
+  adb logcat -c
+  adb shell "am start -W -a android.intent.action.VIEW -d '$link'" > "$OUT/am_start_$(printf '%02d' $i).txt" 2>&1
+  sleep 15
+  adb exec-out screencap -p > "$OUT/link_$(printf '%02d' $i).png"
+  adb shell "dumpsys activity activities | grep -A4 'topResumedActivity\|ResumedActivity'" > "$OUT/top_$(printf '%02d' $i).txt" 2>&1 || true
+done
+
+kill "$LOGPID" 2>/dev/null || true
+
+echo "== logcat filter =="
+grep -iE "oauth|indeed|auth|invalid_grant|AndroidRuntime|FATAL EXCEPTION|glassdoor.*(intent|code|login|signout)|Exception" \
+  "$OUT/logcat_full.txt" | head -600 > "$OUT/logcat_filtered.txt"
+
+echo "== DONE =="
+ls -la "$OUT"
+echo "ARTIFACTS READY"
