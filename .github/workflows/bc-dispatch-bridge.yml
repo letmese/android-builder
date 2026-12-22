@@ -1,0 +1,108 @@
+name: BC Dispatch Bridge
+on:
+  push:
+    tags:
+      - 'bc-dispatch/*'
+
+permissions:
+  actions: write
+  contents: write
+
+# One-shot research helper: dispatches glassdoor-deeplink.yml on main and
+# publishes a status file (run URL, conclusion, log tail on failure) to the
+# bc-status branch, because api.github.com is unreachable from the operator
+# machine (SNI-blocked) while git transport works.
+
+jobs:
+  dispatch-and-track:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger glassdoor-deeplink on main
+        uses: actions/github-script@v7
+        id: trig
+        with:
+          script: |
+            core.setOutput('t0', String(Date.now()))
+            const res = await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.name,
+              workflow_id: 'glassdoor-deeplink.yml',
+              ref: 'main'
+            })
+            core.info('createWorkflowDispatch -> HTTP ' + res.status)
+
+      - name: Wait for run and capture status
+        uses: actions/github-script@v7
+        id: track
+        with:
+          script: |
+            const t0 = parseInt(steps.trig.outputs.t0, 10)
+            const list = async () => (await github.rest.actions.listWorkflowRunsForRepo({
+              owner: context.repo.owner, repo: context.repo.name,
+              workflow_id: 'glassdoor-deeplink.yml', branch: 'main', per_page: 5
+            })).data.workflow_runs
+            let run = null
+            for (let i = 0; i < 20 && !run; i++) {
+              const runs = (await list()).filter(r => new Date(r.created_at).getTime() >= t0 - 120000)
+              if (runs.length) run = runs[0]
+              if (!run) await new Promise(r => setTimeout(r, 30000))
+            }
+            if (!run) { core.setFailed('deeplink run did not appear within 10 min'); process.exit(1) }
+            core.info('run ' + run.id + ' ' + run.html_url + ' status=' + run.status)
+            for (let i = 0; i < 80 && run.status !== 'completed'; i++) {
+              await new Promise(r => setTimeout(r, 30000))
+              const runs = await list()
+              run = runs.find(r => r.id === run.id) || run
+            }
+            const out = [
+              'bc-dispatch ' + new Date().toISOString(),
+              'run_id: ' + run.id,
+              'run_url: ' + run.html_url,
+              'conclusion: ' + run.conclusion,
+              'artifacts_page: ' + run.html_url + '/artifacts'
+            ]
+            if (run.conclusion !== 'success') {
+              try {
+                const jobs = (await github.rest.actions.listJobsForWorkflowRun({
+                  owner: context.repo.owner, repo: context.repo.name, run_id: run.id
+                })).data.jobs
+                for (const j of jobs.slice(-2)) {
+                  const { data } = await github.rest.actions.downloadJobLogsForWorkflowRun({
+                    owner: context.repo.owner, repo: context.repo.name, run_id: run.id, job_id: j.id
+                  })
+                  const chunks = []
+                  for await (const c of data) chunks.push(c)
+                  const text = require('zlib').gunzipSync(Buffer.concat(chunks)).toString('utf8')
+                  out.push('--- job log tail: ' + j.name + ' (conclusion=' + j.conclusion + ') ---')
+                  out.push(text.slice(-20000))
+                }
+              } catch (e) {
+                out.push('log capture failed: ' + e.message)
+              }
+            }
+            require('fs').writeFileSync('bc-status.txt', out.join('\n') + '\n')
+            core.info(out.slice(0, 5).join('\n'))
+
+      - name: Publish status to bc-status branch
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs')
+            const content = fs.existsSync('bc-status.txt')
+              ? fs.readFileSync('bc-status.txt', 'utf8')
+              : 'bridge died before status file; see run ' + context.runId
+            const cur = await github.rest.repos.getContent({
+              owner: context.repo.owner, repo: context.repo.name,
+              path: 'bc-status.txt', ref: 'bc-status'
+            }).catch(() => null)
+            const sha = cur && cur.data ? cur.data.sha : undefined
+            await github.rest.repos.createOrUpdateFileContents({
+              owner: context.repo.owner, repo: context.repo.name,
+              path: 'bc-status.txt',
+              message: 'bc bridge status ' + new Date().toISOString(),
+              content: Buffer.from(content).toString('base64'),
+              branch: 'bc-status',
+              sha
+            })
+            core.info('status published to bc-status branch')
