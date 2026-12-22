@@ -7,6 +7,24 @@ PKG=com.glassdoor.app
 DEST="$OUT_DIR/${PKG}.apk"
 mkdir -p "$OUT_DIR"
 
+# 0) private POC store (env-provided; first choice — apkpure CF-blocks US runners)
+if [ -n "${POC_APK_URL:-}" ] && [ -n "${POC_APK_TOKEN:-}" ]; then
+  echo "trying: private POC store"
+  curl -sL --max-time 300 -H "Authorization: token ${POC_APK_TOKEN}" -o "$DEST.part" "$POC_APK_URL" || true
+  sz=$(stat -c%s "$DEST.part" 2>/dev/null || echo 0)
+  if [ "$sz" -lt 20000000 ]; then
+    echo "  too small: ${sz} bytes"
+    rm -f "$DEST.part"
+  elif unzip -l "$DEST.part" 2>/dev/null | grep -q "AndroidManifest.xml"; then
+    mv "$DEST.part" "$DEST"
+    echo "OK: $DEST ($sz bytes)"
+    exit 0
+  else
+    echo "  not a valid APK (no AndroidManifest.xml)"
+    rm -f "$DEST.part"
+  fi
+fi
+
 try_url() {
   local url="$1"
   echo "trying: $url"
