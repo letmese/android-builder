@@ -40,14 +40,20 @@ adb exec-out screencap -p > "$OUT/00_launch.png"
 adb shell "dumpsys activity activities | grep -A4 'topResumedActivity\|ResumedActivity'" > "$OUT/00_top_activity.txt" 2>&1 || true
 
 # Deep-link battery. Each: fresh logcat window, am start -W, settle, screenshot + top activity.
+# Formats from the installed build's resolver table (v1 battery guessed wrong hosts —
+# real filters: glassdoor://indeed/code, glassdoor://indeed/signout/completed,
+# com.googleusercontent.apps.141714232794-56003casgbi5ijupte7sdgk3p40qu45u://oauth2redirect,
+# https://glassdoor.onelink.me/*)
+GOOGLE_SCHEME="com.googleusercontent.apps.141714232794-56003casgbi5ijupte7sdgk3p40qu45u"
 LINKS=(
-  "glassdoor://code?code=BCFAKE0001"
-  "glassdoor://Auth/Login/Oauth2/Code/Indeed?code=BCFAKE0001&state=bcstate0001"
-  "glassdoor://auth/login/oauth2/code/indeed?code=BCFAKE0002&state=bcstate0002"
-  "glassdoor://AUTH/LOGIN/OAUTH2/CODE/INDEED?code=BCFAKE0003"
-  "indeed://Auth/Login/Oauth2/Code/Indeed?code=BCFAKE0004&state=bcstate0004"
-  "glassdoor://signout/completed"
+  "glassdoor://indeed/code?code=BCFAKE0001"
+  "glassdoor://indeed/Code?code=BCFAKE0002"
+  "glassdoor://indeed/code/?code=BCFAKE0003"
+  "glassdoor://indeed/signout/completed"
+  "${GOOGLE_SCHEME}://oauth2redirect?code=BCFAKE0004&state=bcstate0004"
   "https://glassdoor.onelink.me/BCFAKE0005"
+  "indeed://code?code=BCFAKE0006"
+  "glassdoor://code?code=BCFAKE0007"
 )
 i=1
 for link in "${LINKS[@]}"; do
