@@ -64,6 +64,8 @@ for link in "${LINKS[@]}"; do
   sleep 15
   adb exec-out screencap -p > "$OUT/link_$(printf '%02d' $i).png"
   adb shell "dumpsys activity activities | grep -A4 'topResumedActivity\|ResumedActivity'" > "$OUT/top_$(printf '%02d' $i).txt" 2>&1 || true
+  # API 34+ dumpsys no longer exposes topResumedActivity; window focus is the reliable signal
+  adb shell "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'" >> "$OUT/top_$(printf '%02d' $i).txt" 2>&1 || true
 done
 
 kill "$LOGPID" 2>/dev/null || true
