@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # Glassdoor deep-link battery — runs INSIDE the emulator-runner action (adb available).
 # APK expected at $APK (env, set by workflow) — installed first.
+#
+# Round 28 (adversarial expansion after round-27.1 findings):
+#  - param variants on the code route (no query / state / duplicate / error / oversized)
+#  - arbitrary + encoded + extra-segment paths (dispatcher fallback branch)
+#  - case-host probe (resolver is case-insensitive, app check may not be)
+#  - oauth2redirect variants (no query / error param / unknown path)
+#  - localized-domain app link (de.glassdoor.ch /recruiter/messages/ prefix)
+#  - COLD-START phase (force-stop between probes: exercises MainActivity.onCreate,
+#    which round-27 never hit — everything there was onNewIntent)
+#  - fixed top-activity capture (API 34: `dumpsys window windows` is invalid)
 set -uo pipefail
 PKG=com.glassdoor.app
 OUT=deeplink-results
@@ -33,46 +43,82 @@ adb logcat -c
 ( adb logcat -v time > "$OUT/logcat_full.txt" 2>&1 ) &
 LOGPID=$!
 
-echo "== launch (logged out) =="
-adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1 || true
-sleep 30
-adb exec-out screencap -p > "$OUT/00_launch.png"
-adb shell "dumpsys activity activities | grep -A4 'topResumedActivity\|ResumedActivity'" > "$OUT/00_top_activity.txt" 2>&1 || true
+top_act() {
+  # API 34-compatible: `dumpsys window windows` no longer exists
+  {
+    adb shell "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp'" 2>/dev/null
+    adb shell "dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|ResumedActivity|topActivity='" 2>/dev/null
+    adb shell "dumpsys activity top 2>/dev/null | grep -E '^  ACTIVITY|mResumed=true'" 2>/dev/null
+  } > "$1" 2>&1 || true
+}
 
-# Deep-link battery. Each: fresh logcat window, am start -W, settle, screenshot + top activity.
-# Formats from the installed build's resolver table (v1 battery guessed wrong hosts —
-# real filters: glassdoor://indeed/code, glassdoor://indeed/signout/completed,
-# com.googleusercontent.apps.141714232794-56003casgbi5ijupte7sdgk3p40qu45u://oauth2redirect,
-# https://glassdoor.onelink.me/*)
-GOOGLE_SCHEME="com.googleusercontent.apps.141714232794-56003casgbi5ijupte7sdgk3p40qu45u"
-LINKS=(
-  "glassdoor://indeed/code?code=BCFAKE0001"
-  "glassdoor://indeed/Code?code=BCFAKE0002"
-  "glassdoor://indeed/code/?code=BCFAKE0003"
-  "glassdoor://indeed/signout/completed"
-  "${GOOGLE_SCHEME}://oauth2redirect?code=BCFAKE0004&state=bcstate0004"
-  "https://glassdoor.onelink.me/BCFAKE0005"
-  "indeed://code?code=BCFAKE0006"
-  "glassdoor://code?code=BCFAKE0007"
-)
-i=1
-for link in "${LINKS[@]}"; do
-  i=$((i+1))
+probe() {
+  i=$1; link=$2
   echo "== link $i: $link =="
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$OUT/probe_time_$(printf '%02d' $i).txt"
   adb logcat -c
   adb shell "am start -W -a android.intent.action.VIEW -d '$link'" > "$OUT/am_start_$(printf '%02d' $i).txt" 2>&1
   sleep 15
   adb exec-out screencap -p > "$OUT/link_$(printf '%02d' $i).png"
-  adb shell "dumpsys activity activities | grep -A4 'topResumedActivity\|ResumedActivity'" > "$OUT/top_$(printf '%02d' $i).txt" 2>&1 || true
-  # API 34+ dumpsys no longer exposes topResumedActivity; window focus is the reliable signal
-  adb shell "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'" >> "$OUT/top_$(printf '%02d' $i).txt" 2>&1 || true
+  top_act "$OUT/top_$(printf '%02d' $i).txt"
+  adb shell "pidof $PKG" > "$OUT/pid_$(printf '%02d' $i).txt" 2>&1 || echo "DEAD" > "$OUT/pid_$(printf '%02d' $i).txt"
+}
+
+echo "== launch (logged out) =="
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1 || true
+sleep 30
+adb exec-out screencap -p > "$OUT/00_launch.png"
+top_act "$OUT/00_top_activity.txt"
+
+GOOGLE_SCHEME="com.googleusercontent.apps.141714232794-56003casgbi5ijupte7sdgk3p40qu45u"
+LONGCODE=$(printf 'A%.0s' {1..500})
+
+i=1
+# ---- warm phase (app running: onNewIntent path) ----
+for link in \
+  "glassdoor://indeed/code?code=BCFAKE0001" \
+  "glassdoor://indeed/code" \
+  "glassdoor://indeed/code?code=BCFAKE0001&state=bcst_forged01" \
+  "glassdoor://indeed/code?state=bcst_onlystate" \
+  "glassdoor://indeed/code?code=BCFAKE0001&code=SECONDFAKE02" \
+  "glassdoor://indeed/code?code=BCFAKE0001&error=access_denied&error_description=denied%20by%20idp" \
+  "glassdoor://indeed/" \
+  "glassdoor://indeed/other" \
+  "glassdoor://indeed/%63ode?code=BCFAKE0001" \
+  "glassdoor://indeed/code/inject?code=BCFAKE0001" \
+  "glassdoor://indeed/signout/completed?code=BCFAKE0001&session=fakesess01" \
+  "${GOOGLE_SCHEME}://oauth2redirect" \
+  "${GOOGLE_SCHEME}://oauth2redirect?error=access_denied&state=bcstate0004" \
+  "${GOOGLE_SCHEME}://otherpath?code=BCFAKE0001" \
+  "glassdoor://INDEED/code?code=BCFAKE0001" \
+  "glassdoor://indeed/code?code=${LONGCODE}" \
+  "https://de.glassdoor.ch/recruiter/messages/fakeid" \
+  ; do
+  i=$((i+1))
+  probe "$i" "$link"
+done
+
+# ---- cold-start phase (MainActivity.onCreate path) ----
+echo "== cold-start phase =="
+adb shell am force-stop "$PKG"
+sleep 5
+i=17
+for link in \
+  "glassdoor://indeed/code?code=BCFAKE0018&state=coldstate018" \
+  "glassdoor://indeed/signout/completed" \
+  "${GOOGLE_SCHEME}://oauth2redirect?code=BCFAKE0020&state=coldstate020" \
+  ; do
+  i=$((i+1))
+  probe "$i" "$link"
+  adb shell am force-stop "$PKG"
+  sleep 5
 done
 
 kill "$LOGPID" 2>/dev/null || true
 
 echo "== logcat filter =="
-grep -iE "oauth|indeed|auth|invalid_grant|AndroidRuntime|FATAL EXCEPTION|glassdoor.*(intent|code|login|signout)|Exception" \
-  "$OUT/logcat_full.txt" | head -600 > "$OUT/logcat_filtered.txt"
+grep -iE "oauth|indeed|auth|invalid|glassdoor.*(intent|code|login|signout)|Exception|AndroidRuntime|FATAL|has died" \
+  "$OUT/logcat_full.txt" | head -1000 > "$OUT/logcat_filtered.txt"
 
 echo "== DONE =="
 ls -la "$OUT"
